@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Amigo Secreto — Instituto para la Calidad</title>
+  <style>
+    body { font-family: system-ui, Arial; background:#0b0b10; color:#eaeaf2; margin:0; display:grid; place-items:center; min-height:100vh; }
+    .wrap { width:min(900px, 92vw); display:grid; gap:16px; }
+    .panel { background:#141422; border:1px solid #2a2a44; border-radius:16px; padding:16px; }
+    h1 { margin:0 0 8px; font-size:20px; }
+    .grid { display:grid; grid-template-columns: repeat(4, 1fr); gap:12px; }
+    .cell {
+      position:relative;
+      border-radius:14px;
+      padding:14px 12px;
+      border:1px solid rgba(255,255,255,.10);
+      background:#11111c;
+      min-height:74px;
+      display:flex; align-items:center; justify-content:center;
+      text-align:center;
+      user-select:none;
+      transition: transform .08s ease, outline .08s ease, filter .1s ease;
+      cursor:pointer;
+    }
+    .cell.red { background: linear-gradient(180deg, rgba(255,90,90,.22), rgba(255,90,90,.08)); }
+    .cell.green { background: linear-gradient(180deg, rgba(90,255,180,.20), rgba(90,255,180,.07)); }
+
+    .cell .name { font-weight:650; font-size:14px; line-height:1.1; opacity:.95; }
+    .cell .meta { position:absolute; inset:auto 10px 10px 10px; font-size:11px; opacity:.6; }
+    .cell.current { outline: 3px solid rgba(255,255,255,.85); transform: translateY(-1px); }
+    .cell.final { outline: 3px solid rgba(255,215,0,.95); }
+    .cell.startHint { outline: 2px dashed rgba(90,255,180,.65); }
+    .cell.disabled { cursor:not-allowed; filter: grayscale(.1) brightness(.95); }
+    //.cell.preview { outline: 3px solid rgba(120,170,255,.9); } /* destino “preview” */
+
+    .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    input[type="text"]{
+      flex:1;
+      min-width:240px;
+      padding:12px 12px;
+      border-radius:12px;
+      border:1px solid #2a2a44;
+      background:#0f0f19;
+      color:#fff;
+      outline:none;
+    }
+    input[disabled]{ opacity:.6; cursor:not-allowed; }
+    button{
+      padding:12px 14px;
+      border-radius:12px;
+      border:1px solid #2a2a44;
+      background:#1b1b2c;
+      color:#fff;
+      cursor:pointer;
+    }
+    button[disabled]{ opacity:.6; cursor:not-allowed; }
+    button:hover{ filter:brightness(1.08); }
+    .hint { font-size:13px; opacity:.85; }
+    .log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; line-height:1.35; white-space:pre-wrap; opacity:.9; }
+    .tag { display:inline-block; padding:3px 10px; border-radius:999px; border:1px solid rgba(255,255,255,.14); font-size:12px; opacity:.9; }
+    .ok { color:#86ffbf; }
+    .bad { color:#ff8f8f; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="panel">
+      <h1>🎁 Amigo secreto — Instituto para la Calidad</h1>
+      <div class="hint" id="topHint">
+        <b>Inicio:</b> haz clic en <b>cualquier sobre VERDE</b> para comenzar.
+        Luego: <b>palabra → Revelar → Mover</b>.
+      </div>
+      <div style="margin-top:10px" class="row">
+        <span class="tag" id="stepTag">Paso: 1 / 4</span>
+        <span class="tag" id="posTag">Posición: (sin iniciar)</span>
+        <span class="tag" id="statusTag">Estado: esperando inicio</span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="grid" id="grid"></div>
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <input id="codeInput" type="text" placeholder="Ingresa la clave del paso..." autocomplete="off" disabled />
+        <button id="revealBtn" disabled>Revelar</button>
+        <button id="moveBtn" disabled>Mover</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+      <div style="margin-top:10px" class="hint" id="ruleText">Regla del paso: <i>(oculta)</i></div>
+      <div style="margin-top:10px" class="log" id="log"></div>
+    </div>
+  </div>
+
+<script>
+/* ================== CONFIG ================== */
+
+const names = [
+  "Karen","Alexis","Carlos V.","Estéfany",
+  "Lizette","Paul","Greiss","Clara",
+  "José Manuel","Danitza","Katherine","Araceli",
+  "Claudia","Brenda","Óscar","July"
+];
+
+const colors = [
+  "red","green","green","green",
+  "green","red","red","red",
+  "green","red","green","green",
+  "green","red","red","red"
+];
+
+const steps = [
+  {
+    key: "adviento",
+    ruleText: "1) Moverse de izquierda a derecha al sobre ROJO más cercano.",
+    move: moveRightInSameRowWrap("red")
+  },
+  {
+    key: "rosa",
+    ruleText: "2) Moverse de arriba a abajo al sobre VERDE más cercano.",
+    move: moveDownInSameColWrap("green")
+  },
+  {
+    key: "abeto",
+    ruleText: "3) Moverse en diagonal al sobre ROJO más cercano.",
+    move: moveDiagonalToNearestColor("red")
+  },
+  {
+    key: "Heineken",
+    ruleText: "4) Moverse abajo o derecha al VERDE más cercano (↓ o →).",
+    move: moveDownOrRightToNearestColor("green")
+  }
+];
+
+/* ================== ENGINE ================== */
+
+const gridEl = document.getElementById("grid");
+const ruleTextEl = document.getElementById("ruleText");
+const logEl = document.getElementById("log");
+const stepTag = document.getElementById("stepTag");
+const posTag = document.getElementById("posTag");
+const statusTag = document.getElementById("statusTag");
+const topHint = document.getElementById("topHint");
+
+const codeInput = document.getElementById("codeInput");
+const revealBtn = document.getElementById("revealBtn");
+const moveBtn = document.getElementById("moveBtn");
+const resetBtn = document.getElementById("resetBtn");
+
+revealBtn.addEventListener("click", revealStep);
+moveBtn.addEventListener("click", doMove);
+resetBtn.addEventListener("click", resetGame);
+
+codeInput.addEventListener("keydown", (e)=>{
+  if(e.key === "Enter"){
+    // Si toca enter y estamos en fase de revelar, revela
+    // Si estamos en fase de mover, mueve
+    if(!revealBtn.disabled) revealStep();
+    else if(!moveBtn.disabled) doMove();
+  }
+});
+
+let currentIndex = null; // null hasta elegir verde
+let stepIndex = 0;
+let finished = false;
+
+// Nuevo: control de fases
+let phase = "start"; // "start" | "reveal" | "move" | "done"
+let pendingNextIdx = null; // destino calculado al revelar
+let previewIndex = null;   // para dibujar highlight del destino
+
+function normalizeText(s){
+  return (s || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function idxToRC(idx){ return { r: Math.floor(idx/4), c: idx%4 }; }
+function rcToIdx(r,c){ return r*4 + c; }
+function inBounds(r,c){ return r>=0 && r<4 && c>=0 && c<4; }
+
+function render(){
+  gridEl.innerHTML = "";
+  const started = currentIndex !== null;
+
+  for(let i=0;i<16;i++){
+    const cell = document.createElement("div");
+    cell.className = `cell ${colors[i]}`;
+
+    if(!started){
+      if(colors[i] === "green") cell.classList.add("startHint");
+      if(colors[i] !== "green") cell.classList.add("disabled");
+    }
+
+    if(started && i === currentIndex) cell.classList.add("current");
+    if(previewIndex !== null && i === previewIndex && !finished) cell.classList.add("preview");
+    if(finished && started && i === currentIndex) cell.classList.add("final");
+
+    cell.addEventListener("click", ()=> onCellClick(i));
+
+    const nm = document.createElement("div");
+    nm.className = "name";
+    nm.textContent = names[i];
+
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const {r,c} = idxToRC(i);
+    meta.textContent = `(${r+1},${c+1})`;
+
+    cell.appendChild(nm);
+    cell.appendChild(meta);
+    gridEl.appendChild(cell);
+  }
+
+  stepTag.textContent = `Paso: ${Math.min(stepIndex+1, steps.length)} / ${steps.length}`;
+
+  if(!started){
+    posTag.textContent = "Posición: (sin iniciar)";
+    statusTag.textContent = "Estado: esperando inicio";
+  } else {
+    const {r,c} = idxToRC(currentIndex);
+    posTag.textContent = `Posición: (fila ${r+1}, col ${c+1})`;
+    statusTag.textContent = finished ? "Estado: FINAL" : (phase === "move" ? "Estado: listo para mover" : "Estado: jugando");
+  }
+
+  // Habilitar controles según fase
+  const canType = started && !finished && phase === "reveal";
+  codeInput.disabled = !canType;
+
+  revealBtn.disabled = !(started && !finished && phase === "reveal");
+  moveBtn.disabled   = !(started && !finished && phase === "move");
+}
+
+function log(msg, cls=""){
+  const line = cls ? `[${cls}] ${msg}` : msg;
+  logEl.textContent = line + "\n" + logEl.textContent;
+}
+
+function onCellClick(i){
+  if(finished){
+    log("Ya terminó. Dale Reset si quieres jugar otra vez.", "ok");
+    return;
+  }
+  if(currentIndex === null){
+    if(colors[i] !== "green"){
+      log("Para iniciar, debes elegir un sobre VERDE.", "bad");
+      return;
+    }
+    currentIndex = i;
+    topHint.innerHTML = `<b>Iniciado.</b> Ahora: <b>palabra → Revelar → Mover</b>.`;
+    log(`Inicio elegido en: ${names[i]}`, "ok");
+
+    phase = "reveal";
+    previewIndex = null;
+    pendingNextIdx = null;
+
+    ruleTextEl.innerHTML = `Regla del paso: <i>(oculta)</i>`;
+    render();
+    codeInput.focus();
+    return;
+  }
+  log("El tablero no se mueve por clics. Se mueve solo con: Revelar → Mover.", "bad");
+}
+
+/* ================== NUEVA LÓGICA: REVELAR / MOVER ================== */
+
+function revealStep(){
+  if(finished) return;
+  if(currentIndex === null){
+    log("Primero elige un sobre VERDE para iniciar.", "bad");
+    return;
+  }
+  if(stepIndex >= steps.length){
+    finish();
+    return;
+  }
+  if(phase !== "reveal"){
+    log("Ahorita toca mover (botón Mover).", "bad");
+    return;
+  }
+
+  const typed = normalizeText(codeInput.value);
+  if(!typed){
+    log("Escribe una clave primero.", "bad");
+    return;
+  }
+
+  const expected = normalizeText(steps[stepIndex].key);
+  if(typed !== expected){
+    log(`Clave incorrecta para el paso ${stepIndex+1}.`, "bad");
+    codeInput.value = "";
+    return;
+  }
+
+  const step = steps[stepIndex];
+
+  // Revelar regla
+  ruleTextEl.innerHTML = `Regla del paso: <b>${step.ruleText}</b>`;
+  log(`✅ Paso ${stepIndex+1} revelado. Ahora presiona Mover.`, "ok");
+
+  // Calcular destino pero NO mover
+  pendingNextIdx = step.move(currentIndex);
+
+  if(pendingNextIdx === null || pendingNextIdx === currentIndex){
+    previewIndex = null;
+    log("Ojo: no existe un sobre objetivo válido para esta regla desde tu posición.", "bad");
+  } else {
+    previewIndex = pendingNextIdx;
+    const from = idxToRC(currentIndex);
+    const to = idxToRC(pendingNextIdx);
+    log(`Destino calculado: (${from.r+1},${from.c+1}) → (${to.r+1},${to.c+1})`, "ok");
+  }
+
+  // Cambiar a fase mover
+  phase = "move";
+  codeInput.value = "";
+  render();
+}
+
+function doMove(){
+  if(finished) return;
+  if(currentIndex === null){
+    log("Primero elige un sobre VERDE para iniciar.", "bad");
+    return;
+  }
+  if(stepIndex >= steps.length){
+    finish();
+    return;
+  }
+  if(phase !== "move"){
+    log("Primero revela el paso con la palabra (botón Revelar).", "bad");
+    return;
+  }
+
+  if(pendingNextIdx === null || pendingNextIdx === currentIndex){
+    log("No se puede mover porque no hay destino válido para este paso.", "bad");
+    // te quedas en fase move hasta que reseteen o cambien reglas/colores
+    return;
+  }
+
+  const from = idxToRC(currentIndex);
+  const to = idxToRC(pendingNextIdx);
+
+  currentIndex = pendingNextIdx;
+  log(`Movimiento ejecutado: (${from.r+1},${from.c+1}) → (${to.r+1},${to.c+1})`, "ok");
+
+  // Consumir paso
+  stepIndex++;
+
+  // Reset de preview
+  pendingNextIdx = null;
+  previewIndex = null;
+
+  // ¿Terminó?
+  if(stepIndex >= steps.length){
+    finish();
+    return;
+  }
+
+  // Volver a fase revelar
+  phase = "reveal";
+  render();
+  codeInput.focus();
+}
+
+function finish(){
+  finished = true;
+  phase = "done";
+  previewIndex = null;
+  pendingNextIdx = null;
+  render();
+  const secretName = names[currentIndex];
+  ruleTextEl.innerHTML = `Regla del paso: <b>(terminado)</b>`;
+  log(`🎉 AMIGO SECRETO: ${secretName}`, "ok");
+}
+
+/* ================== MOVIMIENTOS ================== */
+
+// 1) Derecha en la MISMA FILA (salta sobres) + wrap dentro de la fila
+function moveRightInSameRowWrap(targetColor){
+  return (fromIdx)=>{
+    const { r, c } = idxToRC(fromIdx);
+
+    for(let cc = c + 1; cc < 4; cc++){
+      const idx = rcToIdx(r, cc);
+      if(colors[idx] === targetColor) return idx;
+    }
+    for(let cc = 0; cc < c; cc++){
+      const idx = rcToIdx(r, cc);
+      if(colors[idx] === targetColor) return idx;
+    }
+    return null;
+  };
+}
+
+// 2) Abajo en la MISMA COLUMNA (salta sobres) + wrap dentro de la columna
+function moveDownInSameColWrap(targetColor){
+  return (fromIdx)=>{
+    const { r, c } = idxToRC(fromIdx);
+
+    for(let rr = r + 1; rr < 4; rr++){
+      const idx = rcToIdx(rr, c);
+      if(colors[idx] === targetColor) return idx;
+    }
+    for(let rr = 0; rr < r; rr++){
+      const idx = rcToIdx(rr, c);
+      if(colors[idx] === targetColor) return idx;
+    }
+    return null;
+  };
+}
+
+// 3) Diagonal más cercana (solo diagonales)
+function moveDiagonalToNearestColor(targetColor){
+  const dirs = [
+    {dr: 1, dc: 1, order:0},  // ↘
+    {dr: 1, dc:-1, order:1},  // ↙
+    {dr:-1, dc: 1, order:2},  // ↗
+    {dr:-1, dc:-1, order:3},  // ↖
+  ];
+  return (fromIdx)=>{
+    const {r,c} = idxToRC(fromIdx);
+    let best = null;
+
+    for(const d of dirs){
+      let rr = r + d.dr, cc = c + d.dc, dist = 1;
+      while(inBounds(rr,cc)){
+        const idx = rcToIdx(rr,cc);
+        if(colors[idx] === targetColor){
+          const cand = { idx, dist, order: d.order };
+          if(!best || cand.dist < best.dist || (cand.dist === best.dist && cand.order < best.order)){
+            best = cand;
+          }
+          break;
+        }
+        rr += d.dr; cc += d.dc; dist++;
+      }
+    }
+    return best ? best.idx : null;
+  };
+}
+
+// 4) Abajo o derecha al verde más cercano (solo ↓/→)
+function moveDownOrRightToNearestColor(targetColor){
+  return (fromIdx)=>{
+    const {r,c} = idxToRC(fromIdx);
+    let bestIdx = null;
+    let bestDist = Infinity;
+
+    for(let i=0;i<16;i++){
+      if(colors[i] !== targetColor) continue;
+      const t = idxToRC(i);
+      const dr = t.r - r;
+      const dc = t.c - c;
+      if(dr < 0 || dc < 0) continue;
+      const dist = dr + dc;
+      if(dist === 0) continue;
+
+      if(dist < bestDist){
+        bestDist = dist;
+        bestIdx = i;
+      } else if(dist === bestDist && bestIdx !== null){
+        const a = idxToRC(bestIdx);
+        if(t.r < a.r || (t.r === a.r && t.c < a.c)) bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+}
+
+/* ================== INIT ================== */
+
+function resetGame(){
+  currentIndex = null;
+  stepIndex = 0;
+  finished = false;
+
+  phase = "start";
+  pendingNextIdx = null;
+  previewIndex = null;
+
+  ruleTextEl.innerHTML = `Regla del paso: <i>(oculta)</i>`;
+  topHint.innerHTML = `<b>Inicio:</b> haz clic en <b>cualquier sobre VERDE</b> para comenzar. Luego: <b>palabra → Revelar → Mover</b>.`;
+  logEl.textContent = "";
+  codeInput.value = "";
+
+  render();
+  log("Juego reseteado. Elige un VERDE para iniciar.", "ok");
+}
+
+render();
+log("Listo. Elige un sobre VERDE para iniciar.", "ok");
+</script>
+</body>
+</html>
